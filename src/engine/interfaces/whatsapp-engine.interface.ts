@@ -243,7 +243,7 @@ export interface IWhatsAppEngine {
   getPushName(): string | null;
 
   // Messaging - Basic
-  sendTextMessage(chatId: string, text: string): Promise<MessageResult>;
+  sendTextMessage(chatId: string, text: string, mentions?: string[]): Promise<MessageResult>;
   sendImageMessage(chatId: string, media: MediaInput): Promise<MessageResult>;
   sendVideoMessage(chatId: string, media: MediaInput): Promise<MessageResult>;
   sendAudioMessage(chatId: string, media: MediaInput): Promise<MessageResult>;
@@ -255,7 +255,7 @@ export interface IWhatsAppEngine {
   sendStickerMessage(chatId: string, media: MediaInput): Promise<MessageResult>;
 
   // Reply & Forward
-  replyToMessage(chatId: string, quotedMsgId: string, text: string): Promise<MessageResult>;
+  replyToMessage(chatId: string, quotedMsgId: string, text: string, mentions?: string[]): Promise<MessageResult>;
   forwardMessage(fromChatId: string, toChatId: string, messageId: string): Promise<MessageResult>;
 
   // Reactions (Phase 3)

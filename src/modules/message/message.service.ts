@@ -47,7 +47,7 @@ export class MessageService {
     });
 
     try {
-      const result = await engine.sendTextMessage(finalDto.chatId, finalDto.text);
+      const result = await engine.sendTextMessage(finalDto.chatId, finalDto.text, finalDto.mentions);
 
       // Update with actual WhatsApp message ID and status
       message.waMessageId = result.id;
@@ -349,7 +349,7 @@ export class MessageService {
     });
 
     try {
-      const result = await engine.replyToMessage(dto.chatId, dto.quotedMessageId, dto.text);
+      const result = await engine.replyToMessage(dto.chatId, dto.quotedMessageId, dto.text, dto.mentions);
 
       // Update with actual WhatsApp message ID and status
       message.waMessageId = result.id;

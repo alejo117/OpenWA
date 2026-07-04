@@ -491,9 +491,12 @@ export class WhatsAppWebJsAdapter extends EventEmitter implements IWhatsAppEngin
     return this.pushName;
   }
 
-  async sendTextMessage(chatId: string, text: string): Promise<MessageResult> {
+  async sendTextMessage(chatId: string, text: string, mentions?: string[]): Promise<MessageResult> {
     this.ensureReady();
-    const msg = await this.client!.sendMessage(chatId, text);
+    // whatsapp-web.js takes mentions as an array of JID strings; the text must
+    // already contain the matching @<number> tokens for WhatsApp to render them.
+    const options = mentions && mentions.length ? { mentions } : undefined;
+    const msg = await this.client!.sendMessage(chatId, text, options);
     return {
       id: msg.id._serialized,
       timestamp: msg.timestamp,
@@ -662,7 +665,7 @@ export class WhatsAppWebJsAdapter extends EventEmitter implements IWhatsAppEngin
     };
   }
 
-  async replyToMessage(chatId: string, quotedMsgId: string, text: string): Promise<MessageResult> {
+  async replyToMessage(chatId: string, quotedMsgId: string, text: string, mentions?: string[]): Promise<MessageResult> {
     this.ensureReady();
     // Find the message to quote
     const chat = await this.client!.getChatById(chatId);
@@ -673,7 +676,9 @@ export class WhatsAppWebJsAdapter extends EventEmitter implements IWhatsAppEngin
       throw new Error(`Message ${quotedMsgId} not found`);
     }
 
-    const msg = await quotedMsg.reply(text);
+    // Message.reply(content, chatId?, options?): mentions go in the options.
+    const options = mentions && mentions.length ? { mentions } : undefined;
+    const msg = await quotedMsg.reply(text, undefined, options);
     return {
       id: msg.id._serialized,
       timestamp: msg.timestamp,
