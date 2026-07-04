@@ -6,6 +6,7 @@ export const WEBHOOK_EVENTS = [
   'message.sent',
   'message.ack',
   'message.revoked',
+  'message.reaction',
   'session.status',
   'session.qr',
   'session.authenticated',

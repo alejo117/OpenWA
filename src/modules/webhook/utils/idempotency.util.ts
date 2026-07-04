@@ -42,6 +42,17 @@ export function generateIdempotencyKey(event: string, data: Record<string, unkno
     case 'message.revoked':
       return `rev_${toStr(data.messageId)}`;
 
+    case 'message.reaction': {
+      // Cada cambio de reacción (añadir/cambiar/quitar) es un evento distinto:
+      // mensaje + quien reacciona + emoji ('' = retirada) lo identifican. El
+      // emoji NO puede ir crudo: la clave termina en un header HTTP
+      // (X-OpenWA-Idempotency-Key) que solo admite ByteString (<=255), así que
+      // un emoji lo rompe. Se hashea para mantener la clave ASCII.
+      const emoji = toStr(data.emoji, '');
+      const emojiTag = emoji ? hashData({ emoji }) : 'removed';
+      return `react_${toStr(data.messageId)}_${toStr(data.senderId)}_${emojiTag}`;
+    }
+
     case 'session.status':
       // Session + status combo (same status emitted once per transition)
       return `sess_${toStr(data.sessionId)}_${toStr(data.status)}`;

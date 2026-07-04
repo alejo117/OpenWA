@@ -312,6 +312,14 @@ export class SessionService implements OnModuleDestroy, OnModuleInit {
             this.eventsGateway.emitMessage(id, finalMessage as Record<string, unknown>);
           });
       },
+      onReaction: (reaction): void => {
+        this.logger.debug(`Reaction ${reaction.emoji || '(removed)'} on ${reaction.messageId}`, {
+          sessionId: id,
+          messageId: reaction.messageId,
+          action: 'reaction',
+        });
+        void this.webhookService.dispatch(id, 'message.reaction', { ...reaction });
+      },
       onDisconnected: (reason: string): void => {
         this.logger.warn(`Session disconnected: ${reason}`, {
           sessionId: id,
