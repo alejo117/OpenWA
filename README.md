@@ -26,6 +26,19 @@
 
 ---
 
+> **🔀 About this fork**
+>
+> This is a fork of [rmyndharis/OpenWA](https://github.com/rmyndharis/OpenWA) with extensions built while running a production WhatsApp group bot. On top of upstream it adds:
+>
+> - **Native polls** — `POST /messages/:sessionId/send-poll` (2–12 options, single or multiple choice).
+> - **Mentions** — optional `mentions` (JID array) on `send-text` and `reply`, rendered as tappable @mentions.
+> - **Media replies** — optional `quotedMessageId` on media endpoints to send an image/audio/video quoting a message.
+> - **Reaction webhooks** — new `message.reaction` event (add / change / removal).
+> - **Own-message events** — messages sent from the linked phone (`fromMe`, via `message_create`) also reach webhooks, with `author` and `notifyName` enrichment and quoted-media download.
+> - **Auth self-heal** — sessions stuck in `authenticating` (corrupted WhatsApp Web cache) recover automatically by clearing the web cache and relaunching, without re-scanning the QR; `start` no longer blocks until `ready`.
+> - **Session logout** — `POST /sessions/:id/logout` clears WhatsApp auth to link a different phone, and previously active sessions auto-start after a restart.
+> - **Quality of life** — 25 MB JSON body limit for base64 media, configurable Chrome `executablePath` (Windows-friendly).
+
 ## ✨ Why OpenWA?
 
 **OpenWA** is a free, open-source WhatsApp API Gateway designed for developers who need full control over their messaging infrastructure—without vendor lock-in or hidden paywalls.
