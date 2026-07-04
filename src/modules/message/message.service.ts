@@ -488,6 +488,7 @@ export class MessageService {
       data: dto.url || dto.base64!,
       filename: dto.filename,
       caption: dto.caption,
+      quotedMessageId: dto.quotedMessageId,
     };
   }
 }

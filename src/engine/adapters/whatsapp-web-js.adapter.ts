@@ -539,6 +539,7 @@ export class WhatsAppWebJsAdapter extends EventEmitter implements IWhatsAppEngin
 
     const msg = await this.client!.sendMessage(chatId, messageMedia, {
       caption: media.caption,
+      ...(media.quotedMessageId ? { quotedMessageId: media.quotedMessageId } : {}),
     });
 
     return {

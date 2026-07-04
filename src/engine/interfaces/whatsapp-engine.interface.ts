@@ -20,6 +20,7 @@ export interface MediaInput {
   data: Buffer | string; // Buffer or base64 or URL
   filename?: string;
   caption?: string;
+  quotedMessageId?: string; // Si viene, el media se envía citando ese mensaje
 }
 
 export interface IncomingMessage {

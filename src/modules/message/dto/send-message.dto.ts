@@ -96,6 +96,14 @@ export class SendMediaMessageDto {
   @IsString()
   @MaxLength(1024)
   caption?: string;
+
+  @ApiPropertyOptional({
+    description: 'Message ID to quote/reply to when sending the media',
+    example: 'true_628123456789@c.us_3EB0123456789',
+  })
+  @IsOptional()
+  @IsString()
+  quotedMessageId?: string;
 }
 
 export class MessageResponseDto {
