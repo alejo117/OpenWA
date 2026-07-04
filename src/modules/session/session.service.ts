@@ -57,6 +57,10 @@ export class SessionService implements OnModuleDestroy, OnModuleInit {
       SessionStatus.AUTHENTICATING,
     ];
 
+    const previouslyActive = await this.sessionRepository.find({
+      where: { status: In(activeStatuses) },
+    });
+
     const result = await this.sessionRepository.update(
       { status: In(activeStatuses) },
       { status: SessionStatus.DISCONNECTED },
@@ -67,6 +71,22 @@ export class SessionService implements OnModuleDestroy, OnModuleInit {
         action: 'startup_reset',
         affected: result.affected,
       });
+    }
+
+    // Auto-restore sessions that were active before the restart, once the
+    // app is fully bootstrapped (engines/plugins load in their own onModuleInit)
+    if (previouslyActive.length > 0) {
+      setTimeout(() => {
+        for (const session of previouslyActive) {
+          this.logger.log(`Auto-starting session: ${session.name}`, {
+            sessionId: session.id,
+            action: 'auto_start',
+          });
+          void this.start(session.id).catch((error: unknown) => {
+            this.logger.error(`Auto-start failed for session ${session.name} (${session.id}): ${String(error)}`);
+          });
+        }
+      }, 3000);
     }
   }
 
@@ -440,6 +460,30 @@ export class SessionService implements OnModuleDestroy, OnModuleInit {
     this.logger.log(`Session stopped: ${session.name}`, {
       sessionId: id,
       action: 'stop',
+    });
+    await this.updateStatus(id, SessionStatus.DISCONNECTED);
+    return this.findOne(id);
+  }
+
+  async logout(id: string): Promise<Session> {
+    const session = await this.findOne(id);
+
+    // Cancel any reconnection attempts
+    this.cancelReconnect(id);
+
+    const engine = this.engines.get(id);
+
+    if (engine) {
+      // logout() (a diferencia de disconnect()) borra los datos de sesion en
+      // WhatsApp: el proximo start pedira un QR nuevo, util para vincular otro
+      // telefono.
+      await engine.logout();
+      this.engines.delete(id);
+    }
+
+    this.logger.log(`Session logged out: ${session.name}`, {
+      sessionId: id,
+      action: 'logout',
     });
     await this.updateStatus(id, SessionStatus.DISCONNECTED);
     return this.findOne(id);
