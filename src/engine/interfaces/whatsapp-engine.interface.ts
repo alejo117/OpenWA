@@ -32,6 +32,10 @@ export interface IncomingMessage {
   timestamp: number;
   fromMe: boolean;
   isGroup: boolean;
+  /** In groups, the participant that sent the message */
+  author?: string;
+  /** Push name of the sender */
+  notifyName?: string;
   media?: {
     mimetype: string;
     filename?: string;
@@ -40,6 +44,12 @@ export interface IncomingMessage {
   quotedMessage?: {
     id: string;
     body: string;
+    type?: string;
+    media?: {
+      mimetype: string;
+      filename?: string;
+      data?: string; // base64
+    };
   };
 }
 
@@ -194,11 +204,27 @@ export interface PaginatedProducts {
   };
 }
 
+/** Reacción entrante (emoji vacío = reacción retirada). */
+export interface ReactionEvent {
+  /** Mensaje al que se reaccionó (_serialized). */
+  messageId: string;
+  /** Chat donde ocurrió (remote del mensaje). */
+  chatId: string;
+  /** Emoji de la reacción; cadena vacía cuando se retira. */
+  emoji: string;
+  /** JID de quien reaccionó. */
+  senderId: string;
+  /** true si la reacción es de la propia cuenta (eco de nuestras reacciones). */
+  fromMe: boolean;
+  timestamp: number;
+}
+
 export interface EngineEventCallbacks {
   onQRCode?: (qr: string) => void;
   onReady?: (phone: string, pushName: string) => void;
   onMessage?: (message: IncomingMessage) => void;
   onMessageAck?: (messageId: string, ack: number) => void;
+  onReaction?: (reaction: ReactionEvent) => void;
   onDisconnected?: (reason: string) => void;
   onStateChanged?: (state: EngineStatus) => void;
 }

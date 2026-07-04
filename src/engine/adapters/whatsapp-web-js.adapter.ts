@@ -1,5 +1,6 @@
 import { EventEmitter } from 'events';
-import { Client, LocalAuth, MessageMedia } from 'whatsapp-web.js';
+import { promises as fsp } from 'fs';
+import { Client, LocalAuth, Message, MessageMedia, Poll } from 'whatsapp-web.js';
 import * as qrcode from 'qrcode';
 import * as path from 'path';
 import {
@@ -42,6 +43,7 @@ export interface WhatsAppWebJsConfig {
   puppeteer?: {
     headless?: boolean;
     args?: string[];
+    executablePath?: string;
   };
   // Phase 3: Proxy per session
   proxy?: {
@@ -50,13 +52,39 @@ export interface WhatsAppWebJsConfig {
   };
 }
 
+/** Forma mínima del objeto Reaction de whatsapp-web.js que usamos. */
+interface WwjsReaction {
+  /** Clave del mensaje al que se reaccionó. */
+  msgId?: { _serialized?: string; remote?: string };
+  /** Clave de la propia reacción (fromMe indica si es nuestra). */
+  id?: { fromMe?: boolean };
+  /** Emoji; cadena vacía cuando se retira la reacción. */
+  reaction?: string;
+  senderId?: string;
+  timestamp?: number;
+}
+
 export class WhatsAppWebJsAdapter extends EventEmitter implements IWhatsAppEngine {
+  // whatsapp-web.js a veces se queda "authenticating" para siempre (cache web
+  // corrupta tras una actualización de WhatsApp Web): emite 'authenticated' pero
+  // nunca 'ready'. Si seguimos en ese estado pasado este umbral, el adapter se
+  // auto-repara solo (ver recoverFromStuckAuth).
+  private static readonly AUTH_STUCK_TIMEOUT_MS = 60_000;
+  // Reintentos de auto-rescate antes de rendirse y caer a la reconexión normal.
+  private static readonly MAX_AUTH_RECOVERIES = 2;
+
   private client: Client | null = null;
   private status: EngineStatus = EngineStatus.DISCONNECTED;
   private qrCode: string | null = null;
   private phoneNumber: string | null = null;
   private pushName: string | null = null;
   private callbacks: EngineEventCallbacks = {};
+  // Temporizador anti-atasco de la fase de autenticación.
+  private authStuckTimer: NodeJS.Timeout | null = null;
+  private authRecoveries = 0;
+  // Se marca al hacer stop/destroy para que un rescate en curso no relance el
+  // cliente después de que alguien lo apagó a propósito.
+  private destroyed = false;
 
   constructor(private readonly config: WhatsAppWebJsConfig) {
     super();
@@ -66,44 +94,164 @@ export class WhatsAppWebJsAdapter extends EventEmitter implements IWhatsAppEngin
 
   async initialize(callbacks: EngineEventCallbacks): Promise<void> {
     this.callbacks = callbacks;
+    this.authRecoveries = 0;
+    this.destroyed = false;
+    await this.launchClient();
+  }
+
+  /**
+   * Crea el cliente de whatsapp-web.js y arranca la conexión. Lo usan tanto el
+   * arranque inicial como el auto-rescate (recoverFromStuckAuth).
+   *
+   * Importante: NO esperamos a que `client.initialize()` resuelva. Esa promesa
+   * de whatsapp-web.js solo se cumple cuando la sesión llega a 'ready' (o falla),
+   * lo que puede tardar minutos o no llegar nunca si se atasca autenticando. Si
+   * la esperáramos, el `POST /sessions/:id/start` quedaría colgado y el cliente
+   * HTTP (script de arranque / watchdog) reventaría por timeout. En vez de eso la
+   * lanzamos en segundo plano: el estado lo conducen los eventos (qr/auth/ready)
+   * y un fallo de arranque cae a FAILED + onDisconnected (dispara reconexión).
+   */
+  private async launchClient(): Promise<void> {
     this.setStatus(EngineStatus.INITIALIZING);
 
-    try {
-      // Build puppeteer args, including proxy if configured
-      const puppeteerArgs = this.config.puppeteer?.args || [
-        '--no-sandbox',
-        '--disable-setuid-sandbox',
-        '--disable-dev-shm-usage',
-        '--disable-accelerated-2d-canvas',
-        '--no-first-run',
-        '--no-zygote',
-        '--disable-gpu',
-      ];
+    // Build puppeteer args, including proxy if configured
+    const puppeteerArgs = this.config.puppeteer?.args || [
+      '--no-sandbox',
+      '--disable-setuid-sandbox',
+      '--disable-dev-shm-usage',
+      '--disable-accelerated-2d-canvas',
+      '--no-first-run',
+      '--no-zygote',
+      '--disable-gpu',
+    ];
 
-      // Add proxy configuration if provided
-      if (this.config.proxy) {
-        puppeteerArgs.push(`--proxy-server=${this.config.proxy.url}`);
-        this.logger.log(
-          `Using proxy: ${this.config.proxy.type}://${this.config.proxy.url.replace(/:[^:@]*@/, ':***@')}`,
-        );
-      }
+    // Add proxy configuration if provided
+    if (this.config.proxy) {
+      puppeteerArgs.push(`--proxy-server=${this.config.proxy.url}`);
+      this.logger.log(
+        `Using proxy: ${this.config.proxy.type}://${this.config.proxy.url.replace(/:[^:@]*@/, ':***@')}`,
+      );
+    }
 
-      this.client = new Client({
-        authStrategy: new LocalAuth({
-          clientId: this.config.sessionId,
-          dataPath: path.resolve(this.config.sessionDataPath),
-        }),
-        puppeteer: {
-          headless: this.config.puppeteer?.headless ?? true,
-          args: puppeteerArgs,
-        },
-      });
+    this.client = new Client({
+      authStrategy: new LocalAuth({
+        clientId: this.config.sessionId,
+        dataPath: path.resolve(this.config.sessionDataPath),
+      }),
+      puppeteer: {
+        headless: this.config.puppeteer?.headless ?? true,
+        args: puppeteerArgs,
+        ...(this.config.puppeteer?.executablePath
+          ? { executablePath: this.config.puppeteer.executablePath }
+          : {}),
+      },
+    });
 
-      this.setupEventHandlers();
-      await this.client.initialize();
-    } catch (error) {
+    this.setupEventHandlers();
+
+    // Fire-and-forget: ver el comentario del método. Los fallos de arranque
+    // (puppeteer, etc.) se reportan vía estado/callbacks, no como rechazo aquí.
+    void this.client.initialize().catch((error: unknown) => {
+      this.logger.error('client.initialize() failed', String(error));
       this.setStatus(EngineStatus.FAILED);
-      throw error;
+      this.callbacks.onDisconnected?.(`initialize failed: ${String(error)}`);
+    });
+  }
+
+  /**
+   * Auto-rescate cuando la sesión se queda atascada en 'authenticating'.
+   * Cierra el cliente colgado, borra SOLO la cache web (no la sesión/LocalAuth,
+   * así que NO pide QR de nuevo) y relanza. Tras agotar los reintentos cae a
+   * FAILED + onDisconnected para que actúe la reconexión normal del servicio.
+   */
+  private async recoverFromStuckAuth(): Promise<void> {
+    this.authStuckTimer = null;
+    if (this.destroyed || this.status === EngineStatus.READY) {
+      return;
+    }
+
+    if (this.authRecoveries >= WhatsAppWebJsAdapter.MAX_AUTH_RECOVERIES) {
+      this.logger.error(
+        `Atascado en 'authenticating' tras ${this.authRecoveries} rescates; me rindo (FAILED). ` +
+          'Cae a reconexión normal.',
+      );
+      this.setStatus(EngineStatus.FAILED);
+      this.callbacks.onDisconnected?.('Stuck authenticating: auto-recovery exhausted');
+      return;
+    }
+
+    this.authRecoveries++;
+    this.logger.warn(
+      `Atascado en 'authenticating' ~${Math.round(WhatsAppWebJsAdapter.AUTH_STUCK_TIMEOUT_MS / 1000)}s; ` +
+        `auto-rescate ${this.authRecoveries}/${WhatsAppWebJsAdapter.MAX_AUTH_RECOVERIES} ` +
+        '(cerrando cliente, limpiando cache web y relanzando)',
+    );
+
+    // 1) Cerrar el cliente colgado: libera puppeteer y desbloquea los archivos
+    //    de cache para poder borrarlos.
+    try {
+      if (this.client) {
+        await this.client.destroy();
+      }
+    } catch (error) {
+      this.logger.warn('destroy durante el rescate falló (ignorado)', String(error));
+    }
+    this.client = null;
+
+    // 2) Borrar la cache web (no toca la autenticación).
+    await this.clearWebCache();
+
+    if (this.destroyed) {
+      return;
+    }
+
+    // 3) Relanzar.
+    try {
+      await this.launchClient();
+    } catch (error) {
+      this.logger.error('relanzar durante el rescate falló', String(error));
+      this.setStatus(EngineStatus.FAILED);
+      this.callbacks.onDisconnected?.(`recovery relaunch failed: ${String(error)}`);
+    }
+  }
+
+  /**
+   * Borra la cache web de whatsapp-web.js (.wwebjs_cache, la versión cacheada de
+   * WhatsApp Web). NO borra la sesión (LocalAuth en sessionDataPath), por lo que
+   * no obliga a reescanear el QR.
+   */
+  private async clearWebCache(): Promise<void> {
+    const cacheDir = path.join(process.cwd(), '.wwebjs_cache');
+    try {
+      await fsp.rm(cacheDir, { recursive: true, force: true });
+      this.logger.log(`Cache web limpiada: ${cacheDir}`);
+    } catch (error) {
+      this.logger.warn(`No se pudo limpiar la cache web (${cacheDir})`, String(error));
+    }
+  }
+
+  /**
+   * Arma/cancela el temporizador anti-atasco según el estado. Mientras estemos
+   * en 'authenticating' corre una cuenta atrás; cualquier otro estado la cancela.
+   */
+  private manageAuthStuckTimer(status: EngineStatus): void {
+    if (status === EngineStatus.AUTHENTICATING) {
+      if (this.authStuckTimer) {
+        clearTimeout(this.authStuckTimer);
+      }
+      this.authStuckTimer = setTimeout(() => {
+        void this.recoverFromStuckAuth();
+      }, WhatsAppWebJsAdapter.AUTH_STUCK_TIMEOUT_MS);
+      return;
+    }
+
+    if (this.authStuckTimer) {
+      clearTimeout(this.authStuckTimer);
+      this.authStuckTimer = null;
+    }
+    if (status === EngineStatus.READY) {
+      // Conectó bien: olvidar los rescates gastados para el próximo ciclo.
+      this.authRecoveries = 0;
     }
   }
 
@@ -142,56 +290,27 @@ export class WhatsAppWebJsAdapter extends EventEmitter implements IWhatsAppEngin
 
     // eslint-disable-next-line @typescript-eslint/no-misused-promises
     this.client.on('message', async msg => {
-      try {
-        const incomingMessage: IncomingMessage = {
-          id: msg.id._serialized,
-          from: msg.from,
-          to: msg.to,
-          chatId: msg.from,
-          body: msg.body,
-          type: msg.type,
-          timestamp: msg.timestamp,
-          fromMe: msg.fromMe,
-          isGroup: msg.from.endsWith('@g.us'),
-        };
+      await this.handleIncomingMessage(msg);
+    });
 
-        // Handle media
-        if (msg.hasMedia) {
-          try {
-            const media = await msg.downloadMedia();
-            if (media) {
-              incomingMessage.media = {
-                mimetype: media.mimetype,
-                filename: media.filename || undefined,
-                data: media.data,
-              };
-            }
-          } catch (error) {
-            this.logger.error('Error downloading media', String(error));
-          }
-        }
-
-        // Handle quoted message
-        if (msg.hasQuotedMsg) {
-          try {
-            const quoted = await msg.getQuotedMessage();
-            incomingMessage.quotedMessage = {
-              id: quoted.id._serialized,
-              body: quoted.body,
-            };
-          } catch (error) {
-            this.logger.error('Error getting quoted message', String(error));
-          }
-        }
-
-        this.callbacks.onMessage?.(incomingMessage);
-      } catch (error) {
-        this.logger.error('Error processing incoming message', String(error));
+    // 'message' only fires for incoming messages; own messages (fromMe) only
+    // fire 'message_create'. Handle fromMe here and skip incoming ones to
+    // avoid processing them twice.
+    // eslint-disable-next-line @typescript-eslint/no-misused-promises
+    this.client.on('message_create', async msg => {
+      if (msg.fromMe) {
+        await this.handleIncomingMessage(msg);
       }
     });
 
     this.client.on('message_ack', (msg, ack) => {
       this.callbacks.onMessageAck?.(msg.id._serialized, ack);
+    });
+
+    // Reacciones: se emiten al añadir, cambiar o quitar una reacción. wwebjs no
+    // las trae embebidas en los mensajes, así que se exponen como evento aparte.
+    this.client.on('message_reaction', reaction => {
+      this.handleReaction(reaction as unknown as WwjsReaction);
     });
 
     this.client.on('disconnected', reason => {
@@ -205,13 +324,110 @@ export class WhatsAppWebJsAdapter extends EventEmitter implements IWhatsAppEngin
     });
   }
 
+  private async handleIncomingMessage(msg: Message): Promise<void> {
+    try {
+      // For fromMe messages 'from' is the own jid and 'to' is the chat
+      const chatId = msg.fromMe ? msg.to : msg.from;
+      const incomingMessage: IncomingMessage = {
+        id: msg.id._serialized,
+        from: msg.from,
+        to: msg.to,
+        chatId,
+        body: msg.body,
+        type: msg.type,
+        timestamp: msg.timestamp,
+        fromMe: msg.fromMe,
+        isGroup: chatId.endsWith('@g.us'),
+        author: msg.author,
+        notifyName: (msg as unknown as { _data?: { notifyName?: string } })._data?.notifyName,
+      };
+
+      // Handle media
+      if (msg.hasMedia) {
+        try {
+          const media = await msg.downloadMedia();
+          if (media) {
+            incomingMessage.media = {
+              mimetype: media.mimetype,
+              filename: media.filename || undefined,
+              data: media.data,
+            };
+          }
+        } catch (error) {
+          this.logger.error('Error downloading media', String(error));
+        }
+      }
+
+      // Handle quoted message
+      if (msg.hasQuotedMsg) {
+        try {
+          const quoted = await msg.getQuotedMessage();
+          incomingMessage.quotedMessage = {
+            id: quoted.id._serialized,
+            body: quoted.body,
+            type: String(quoted.type),
+          };
+          // Descargar la media citada cuando: (a) el mensaje es propio del
+          // operador (fromMe) —registra audios/medias como trigger respondiéndolos,
+          // "clau agrega trigger @x"; los audios no admiten caption—, o (b) el
+          // citado es una IMAGEN, para que Clau pueda verla cuando alguien responde
+          // a una foto y la menciona. Se evita descargar en cualquier otro reply
+          // (audio/video/sticker de terceros) para no cargar media innecesaria.
+          const quotedIsImage = String(quoted.type) === 'image';
+          if (quoted.hasMedia && (msg.fromMe || quotedIsImage)) {
+            try {
+              const qmedia = await quoted.downloadMedia();
+              if (qmedia) {
+                incomingMessage.quotedMessage.media = {
+                  mimetype: qmedia.mimetype,
+                  filename: qmedia.filename || undefined,
+                  data: qmedia.data,
+                };
+              }
+            } catch (error) {
+              this.logger.error('Error downloading quoted media', String(error));
+            }
+          }
+        } catch (error) {
+          this.logger.error('Error getting quoted message', String(error));
+        }
+      }
+
+      this.callbacks.onMessage?.(incomingMessage);
+    } catch (error) {
+      this.logger.error('Error processing incoming message', String(error));
+    }
+  }
+
+  private handleReaction(reaction: WwjsReaction): void {
+    try {
+      this.callbacks.onReaction?.({
+        messageId: reaction.msgId?._serialized || '',
+        chatId: reaction.msgId?.remote || '',
+        emoji: reaction.reaction || '',
+        senderId: reaction.senderId || '',
+        fromMe: reaction.id?.fromMe ?? false,
+        timestamp: reaction.timestamp || 0,
+      });
+    } catch (error) {
+      this.logger.error('Error processing reaction', String(error));
+    }
+  }
+
   private setStatus(status: EngineStatus): void {
     this.status = status;
+    this.manageAuthStuckTimer(status);
     this.callbacks.onStateChanged?.(status);
     this.emit('stateChanged', status);
   }
 
   async disconnect(): Promise<void> {
+    // Apagado deliberado: cancela cualquier auto-rescate pendiente.
+    this.destroyed = true;
+    if (this.authStuckTimer) {
+      clearTimeout(this.authStuckTimer);
+      this.authStuckTimer = null;
+    }
     if (this.client) {
       try {
         // Use destroy instead of logout to preserve session data
@@ -246,6 +462,12 @@ export class WhatsAppWebJsAdapter extends EventEmitter implements IWhatsAppEngin
   }
 
   async destroy(): Promise<void> {
+    // Apagado deliberado: cancela cualquier auto-rescate pendiente.
+    this.destroyed = true;
+    if (this.authStuckTimer) {
+      clearTimeout(this.authStuckTimer);
+      this.authStuckTimer = null;
+    }
     if (this.client) {
       await this.client.destroy();
       this.client = null;
