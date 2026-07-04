@@ -106,6 +106,45 @@ export class SendMediaMessageDto {
   quotedMessageId?: string;
 }
 
+export class SendPollMessageDto {
+  @ApiProperty({
+    description: 'WhatsApp chat ID (groupId@g.us for groups)',
+    example: '628123456789@g.us',
+  })
+  @IsString()
+  @IsNotEmpty()
+  chatId: string;
+
+  @ApiProperty({
+    description: 'Poll question / name',
+    example: '¿Dónde nos vemos el sábado?',
+    maxLength: 255,
+  })
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(255)
+  name: string;
+
+  @ApiProperty({
+    description: 'Poll options (WhatsApp allows between 2 and 12)',
+    example: ['La cancha', 'El parque', 'Mi casa'],
+    type: [String],
+  })
+  @IsArray()
+  @ArrayMinSize(2)
+  @ArrayMaxSize(12)
+  @IsString({ each: true })
+  options: string[];
+
+  @ApiPropertyOptional({
+    description: 'If true, voters can pick multiple options (single choice by default)',
+    example: false,
+  })
+  @IsOptional()
+  @IsBoolean()
+  allowMultipleAnswers?: boolean;
+}
+
 export class MessageResponseDto {
   @ApiProperty({ example: 'true_628123456789@c.us_3EB0123456789' })
   messageId: string;

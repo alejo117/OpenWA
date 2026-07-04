@@ -15,6 +15,7 @@ import {
   GroupInfo,
   GroupParticipant,
   LocationInput,
+  PollInput,
   ContactCard,
   MessageReaction,
   Label,
@@ -660,6 +661,26 @@ export class WhatsAppWebJsAdapter extends EventEmitter implements IWhatsAppEngin
     const msg = await this.client!.sendMessage(chatId, messageMedia, {
       sendMediaAsSticker: true,
     });
+    return {
+      id: msg.id._serialized,
+      timestamp: msg.timestamp,
+    };
+  }
+
+  async sendPollMessage(chatId: string, poll: PollInput): Promise<MessageResult> {
+    this.ensureReady();
+    // Poll se importa dinámicamente igual que Location: solo se necesita aquí y
+    // así evitamos cargarlo en cada arranque. whatsapp-web.js acepta entre 2 y
+    // 12 opciones; el llamador (DTO + tool) ya valida ese rango.
+    // `Poll` se importa estáticamente arriba (igual que Client/MessageMedia): el
+    // `await import('whatsapp-web.js')` dejaba las clases en `.default` con el
+    // transpilador en runtime, así que `Poll` salía undefined ("not a constructor").
+    // El .d.ts marca `messageSecret` como requerido, pero en runtime es opcional
+    // (solo se usa como ID de encuesta custom); casteamos al tipo del 3.er
+    // parámetro del constructor para pasar solo allowMultipleAnswers.
+    type PollSendOptions = ConstructorParameters<typeof Poll>[2];
+    const pollOptions = { allowMultipleAnswers: poll.allowMultipleAnswers === true } as PollSendOptions;
+    const msg = await this.client!.sendMessage(chatId, new Poll(poll.name, poll.options, pollOptions));
     return {
       id: msg.id._serialized,
       timestamp: msg.timestamp,

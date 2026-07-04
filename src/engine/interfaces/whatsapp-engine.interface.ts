@@ -102,6 +102,15 @@ export interface LocationInput {
   address?: string;
 }
 
+export interface PollInput {
+  /** Pregunta / nombre de la encuesta. */
+  name: string;
+  /** Opciones a votar (WhatsApp acepta entre 2 y 12). */
+  options: string[];
+  /** true = el votante puede elegir varias opciones; false = una sola. */
+  allowMultipleAnswers?: boolean;
+}
+
 export interface ReactionSender {
   senderId: string;
   emoji: string;
@@ -254,6 +263,7 @@ export interface IWhatsAppEngine {
   sendLocationMessage(chatId: string, location: LocationInput): Promise<MessageResult>;
   sendContactMessage(chatId: string, contact: ContactCard): Promise<MessageResult>;
   sendStickerMessage(chatId: string, media: MediaInput): Promise<MessageResult>;
+  sendPollMessage(chatId: string, poll: PollInput): Promise<MessageResult>;
 
   // Reply & Forward
   replyToMessage(chatId: string, quotedMsgId: string, text: string, mentions?: string[]): Promise<MessageResult>;

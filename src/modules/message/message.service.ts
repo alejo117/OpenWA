@@ -2,7 +2,7 @@ import { Injectable, BadRequestException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { SessionService } from '../session/session.service';
-import { SendTextMessageDto, SendMediaMessageDto, MessageResponseDto } from './dto';
+import { SendTextMessageDto, SendMediaMessageDto, SendPollMessageDto, MessageResponseDto } from './dto';
 import { MediaInput } from '../../engine/interfaces/whatsapp-engine.interface';
 import { Message, MessageDirection, MessageStatus } from './entities/message.entity';
 import { HookManager } from '../../core/hooks';
@@ -335,9 +335,44 @@ export class MessageService {
     }
   }
 
+  async sendPoll(sessionId: string, dto: SendPollMessageDto): Promise<MessageResponseDto> {
+    const engine = this.getEngine(sessionId);
+
+    // Save message as pending BEFORE sending. El body guarda la pregunta para que
+    // el historial muestre algo legible (la encuesta en sí no es texto plano).
+    const message = await this.saveOutgoingMessage(sessionId, {
+      chatId: dto.chatId,
+      body: `📊 ${dto.name}`,
+      type: 'poll',
+    });
+
+    try {
+      const result = await engine.sendPollMessage(dto.chatId, {
+        name: dto.name,
+        options: dto.options,
+        allowMultipleAnswers: dto.allowMultipleAnswers === true,
+      });
+
+      // Update with actual WhatsApp message ID and status
+      message.waMessageId = result.id;
+      message.status = MessageStatus.SENT;
+      message.timestamp = result.timestamp;
+      await this.messageRepository.save(message);
+
+      return {
+        messageId: result.id,
+        timestamp: result.timestamp,
+      };
+    } catch (error) {
+      message.status = MessageStatus.FAILED;
+      await this.messageRepository.save(message);
+      throw error;
+    }
+  }
+
   async reply(
     sessionId: string,
-    dto: { chatId: string; quotedMessageId: string; text: string },
+    dto: { chatId: string; quotedMessageId: string; text: string; mentions?: string[] },
   ): Promise<MessageResponseDto> {
     const engine = this.getEngine(sessionId);
 
