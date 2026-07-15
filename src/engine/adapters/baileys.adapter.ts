@@ -33,6 +33,7 @@ import {
   MessageResult,
   PaginatedProducts,
   PollInput,
+  PollVoteEvent,
   Product,
   ProductQueryOptions,
   ReactionEvent,
@@ -1142,6 +1143,12 @@ export class BaileysAdapter implements IWhatsAppEngine {
         return;
       }
 
+      // --- pollUpdateMessage: an encrypted poll VOTE — decrypt + emit onPollVote, never onMessage ---
+      if (contentType === 'pollUpdateMessage') {
+        await this.handlePollVote(msg, normalizedRoot, b);
+        return;
+      }
+
       // --- Normal message: enrich + emit ---
       const incoming = await this.mapMessage(msg, contentType, { skipMediaDownload: opts?.skipMedia });
       if (msg.key.fromMe === true) {
@@ -1160,6 +1167,90 @@ export class BaileysAdapter implements IWhatsAppEngine {
         `Unhandled error processing inbound message (id=${msg.key?.id ?? 'unknown'}); dropping`,
         err instanceof Error ? err.message : String(err),
       );
+    }
+  }
+
+  /**
+   * Decrypt a `pollUpdateMessage` (an encrypted vote on a native poll) and emit {@link
+   * EngineEventCallbacks.onPollVote}. The decryption key (`messageSecret`) travels inside the poll
+   * CREATION message, so the poll must still be in the message store — votes on unknown polls
+   * (pre-dating the store, evicted) log a warning and drop. Mirrors the reference flow Baileys
+   * ships commented-out in its own process-message.ts ("TODO: make standalone").
+   */
+  private async handlePollVote(msg: WAMessage, normalizedRoot: unknown, b: typeof BaileysLib): Promise<void> {
+    const pu = (
+      normalizedRoot as {
+        pollUpdateMessage?: {
+          pollCreationMessageKey?: { id?: string | null } | null;
+          vote?: { encPayload?: Uint8Array | null; encIv?: Uint8Array | null } | null;
+        } | null;
+      }
+    )?.pollUpdateMessage;
+    const creationKey = pu?.pollCreationMessageKey;
+    if (!pu?.vote?.encPayload || !pu.vote.encIv || !creationKey?.id) {
+      return; // sender-key distribution stubs and malformed updates carry no decryptable vote
+    }
+
+    let pollMsg: WAMessage;
+    try {
+      pollMsg = await this.requireStored(creationKey.id);
+    } catch {
+      this.logger.warn('Poll vote for a poll not in the message store; dropping', { pollMsgId: creationKey.id });
+      return;
+    }
+    const pollEncKey = pollMsg.message?.messageContextInfo?.messageSecret;
+    if (!pollEncKey) {
+      this.logger.warn('Stored poll carries no messageSecret; cannot decrypt vote', { pollMsgId: creationKey.id });
+      return;
+    }
+
+    // Decryption authenticates on the EXACT jids WhatsApp used (raw, incl. @lid) — same rule as
+    // Baileys' reference code: getKeyAuthor over the raw keys with the normalized self jid.
+    const meId = b.jidNormalizedUser(this.sock?.user?.id ?? '');
+    const voterRaw = b.getKeyAuthor(msg.key, meId);
+    try {
+      const vote = b.decryptPollVote(pu.vote as BaileysLib.proto.Message.IPollEncValue, {
+        pollEncKey,
+        pollCreatorJid: b.getKeyAuthor(creationKey as BaileysLib.proto.IMessageKey, meId),
+        pollMsgId: creationKey.id,
+        voterJid: voterRaw,
+      });
+
+      // Map the vote's option hashes back to option names by running the aggregate helper over
+      // this SINGLE update: any option with a voter is exactly this voter's current selection.
+      const pollContent = b.normalizeMessageContent(pollMsg.message ?? undefined) ?? pollMsg.message ?? {};
+      const aggregate = b.getAggregateVotesInPollMessage(
+        {
+          message: pollContent as BaileysLib.proto.IMessage,
+          pollUpdates: [{ pollUpdateMessageKey: msg.key, vote }],
+        },
+        meId,
+      );
+      const selectedOptions = aggregate.filter(o => o.voters.length > 0).map(o => o.name);
+
+      const pc = pollContent as {
+        pollCreationMessage?: { name?: string | null } | null;
+        pollCreationMessageV2?: { name?: string | null } | null;
+        pollCreationMessageV3?: { name?: string | null } | null;
+      };
+      const question =
+        (pc.pollCreationMessage ?? pc.pollCreationMessageV2 ?? pc.pollCreationMessageV3)?.name ?? '';
+
+      const event: PollVoteEvent = {
+        pollMessageId: creationKey.id,
+        chatId: this.sessionStore.toNeutralJid(msg.key.remoteJid ?? ''),
+        voterId: this.sessionStore.toNeutralJid(voterRaw),
+        fromMe: msg.key.fromMe === true,
+        question,
+        selectedOptions,
+        timestamp: this.toUnixSeconds(msg.messageTimestamp),
+      };
+      this.callbacks.onPollVote?.(event);
+    } catch (err) {
+      this.logger.warn('Failed to decrypt poll vote; dropping', {
+        error: err instanceof Error ? err.message : String(err),
+        pollMsgId: creationKey.id,
+      });
     }
   }
 

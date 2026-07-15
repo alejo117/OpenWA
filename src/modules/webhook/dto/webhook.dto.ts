@@ -39,6 +39,7 @@ export const WEBHOOK_EVENTS = [
   'message.failed',
   'message.revoked',
   'message.reaction',
+  'message.poll_vote',
   'session.status',
   'session.qr',
   'session.authenticated',

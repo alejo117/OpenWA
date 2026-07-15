@@ -1075,6 +1075,18 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
           }
         });
       },
+      onPollVote: (event): void => {
+        if (!this.isLiveEngine(id, engine)) return;
+        this.logger.debug(`Poll vote received: ${event.pollMessageId} <- ${event.voterId}`, {
+          sessionId: id,
+          messageId: event.pollMessageId,
+          action: 'poll_vote_received',
+        });
+        // Stateless fan-out (no persistence): the event already carries the question + the voter's
+        // full current selection, so consumers need no read-modify-write like reactions do.
+        void this.webhookService.dispatch(id, 'message.poll_vote', { ...event });
+        this.eventsGateway.emitPollVote(id, { ...event });
+      },
       onDisconnected: (reason: string): void => {
         if (!this.isLiveEngine(id, engine)) return;
         this.logger.warn(`Session disconnected: ${reason}`, {

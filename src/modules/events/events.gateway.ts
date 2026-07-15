@@ -432,4 +432,11 @@ export class EventsGateway implements OnGatewayInit, OnGatewayConnection, OnGate
   emitMessageReaction(sessionId: string, data: Record<string, unknown>) {
     this.emitToRooms(sessionId, 'message.reaction', data);
   }
+
+  /**
+   * Emit a decrypted native-poll vote (question + the voter's current selection)
+   */
+  emitPollVote(sessionId: string, data: Record<string, unknown>) {
+    this.emitToRooms(sessionId, 'message.poll_vote', data);
+  }
 }

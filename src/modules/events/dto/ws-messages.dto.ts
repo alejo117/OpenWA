@@ -20,6 +20,7 @@ export const SUBSCRIBABLE_EVENTS = [
   'message.ack',
   'message.revoked',
   'message.reaction',
+  'message.poll_vote',
   'session.status',
   'session.qr',
   'session.authenticated',

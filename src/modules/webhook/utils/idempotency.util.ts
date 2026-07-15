@@ -64,6 +64,12 @@ export function generateIdempotencyKey(event: string, data: Record<string, unkno
       // distinct keys while retries of the same delivery stay stable.
       return `react_${toStr(data.sessionId)}_${toStr(data.messageId)}_${toStr(data.senderId)}${occurrence}`;
 
+    case 'message.poll_vote':
+      // Like reactions, a vote carries no unique id and the same voter legitimately re-votes over
+      // time (pick → change → retract), so salt with occurredAt: distinct occurrences get distinct
+      // keys while retries of the same delivery stay stable.
+      return `vote_${toStr(data.sessionId)}_${toStr(data.pollMessageId)}_${toStr(data.voterId)}${occurrence}`;
+
     case 'session.status':
       // Salted so repeated transitions to the same status (e.g. across disconnect/reconnect cycles)
       // stay distinct instead of collapsing onto one key.

@@ -410,6 +410,26 @@ export interface ReactionEvent {
   fromMe?: boolean;
 }
 
+/**
+ * A decrypted vote on a native poll. Emitted per voter per update: WhatsApp sends each voter's
+ * CURRENT full selection, so a later event for the same voter REPLACES their earlier one (a vote
+ * change), and an empty `selectedOptions` means the voter retracted their vote.
+ */
+export interface PollVoteEvent {
+  /** Id of the poll creation message the vote belongs to. */
+  pollMessageId: string;
+  chatId: string;
+  /** Neutral WID of the voter. */
+  voterId: string;
+  /** True when the vote was cast by this account itself. */
+  fromMe?: boolean;
+  /** The poll's question, from the stored poll creation message. */
+  question: string;
+  /** Option names currently selected by this voter; empty when the vote was retracted. */
+  selectedOptions: string[];
+  timestamp: number;
+}
+
 export interface EngineEventCallbacks {
   onQRCode?: (qr: string) => void;
   onReady?: (phone: string, pushName: string) => void;
@@ -426,6 +446,12 @@ export interface EngineEventCallbacks {
   onMessageAck?: (messageId: string, status: DeliveryStatus) => void;
   onMessageRevoked?: (message: RevokedMessage) => void;
   onMessageReaction?: (event: ReactionEvent) => void;
+  /**
+   * Fired when a native-poll vote is decrypted (Baileys engine only: decryption needs the poll
+   * creation message, which must still be in the message store). Not emitted when the poll message
+   * is unknown or decryption fails — those cases only log.
+   */
+  onPollVote?: (event: PollVoteEvent) => void;
   /**
    * Bulk historical messages from an engine's initial sync (e.g. Baileys `messaging-history.set`).
    * They predate the live session, so consumers persist them for the chat view but must not dispatch.

@@ -79,6 +79,15 @@ jest.mock('@whiskeysockets/baileys', () => ({
   ),
   // Identity passthrough by default; individual tests may override to simulate unwrapping.
   normalizeMessageContent: jest.fn((c: unknown) => c),
+  // Poll-vote helpers: jid rules mirror the real ones closely enough for assertions; the crypto
+  // pair is overridden per test (decryption itself is Baileys' job, not the adapter's).
+  jidNormalizedUser: jest.fn((jid: string) => (jid || '').replace(/:\d+@/, '@')),
+  getKeyAuthor: jest.fn(
+    (key: { fromMe?: boolean; participant?: string; remoteJid?: string } | undefined | null, meId: string) =>
+      key?.fromMe ? meId : (key?.participant ?? key?.remoteJid ?? ''),
+  ),
+  decryptPollVote: jest.fn(),
+  getAggregateVotesInPollMessage: jest.fn(),
   DisconnectReason: { loggedOut: 401, restartRequired: 515 },
   proto: {
     Message: {
@@ -1448,6 +1457,104 @@ describe('BaileysAdapter inbound fan-out', () => {
       body: 'Best day?\n- Friday\n- Saturday',
       type: 'poll',
     });
+  });
+
+  it('pollUpdateMessage: decrypts the vote and fires onPollVote (not onMessage)', async () => {
+    // eslint-disable-next-line @typescript-eslint/no-unnecessary-type-assertion
+    const baileys = jest.requireMock('@whiskeysockets/baileys') as {
+      getContentType: jest.Mock;
+      decryptPollVote: jest.Mock;
+      getAggregateVotesInPollMessage: jest.Mock;
+    };
+    baileys.getContentType.mockReturnValue('pollUpdateMessage');
+    const voteMsg = { selectedOptions: [Buffer.from('hash1')] };
+    baileys.decryptPollVote.mockReturnValue(voteMsg);
+    baileys.getAggregateVotesInPollMessage.mockReturnValue([
+      { name: 'Friday', voters: ['628999@s.whatsapp.net'] },
+      { name: 'Saturday', voters: [] },
+    ]);
+    const storedPoll = {
+      key: { remoteJid: 'g1@g.us', fromMe: true, id: 'POLL_ID' },
+      message: {
+        pollCreationMessageV3: { name: 'Best day?', options: [{ optionName: 'Friday' }, { optionName: 'Saturday' }] },
+        messageContextInfo: { messageSecret: Buffer.from('secret') },
+      },
+    };
+    fakeStore.getMessage.mockResolvedValue(storedPoll);
+
+    const onMessage = jest.fn();
+    const onPollVote = jest.fn();
+    const adapter = newAdapter();
+    await adapter.initialize({ onMessage, onPollVote });
+    fakeSock.user = { id: '628111:7@s.whatsapp.net' };
+    fakeSock.fire('messages.upsert', {
+      type: 'notify',
+      messages: [
+        {
+          key: { remoteJid: 'g1@g.us', fromMe: false, id: 'VOTE1', participant: '628999@s.whatsapp.net' },
+          message: {
+            pollUpdateMessage: {
+              pollCreationMessageKey: { remoteJid: 'g1@g.us', fromMe: true, id: 'POLL_ID' },
+              vote: { encPayload: Buffer.from('enc'), encIv: Buffer.from('iv') },
+            },
+          },
+          messageTimestamp: 1700000030,
+        },
+      ],
+    });
+    await new Promise(r => setImmediate(r));
+
+    expect(onMessage).not.toHaveBeenCalled();
+    expect(onPollVote).toHaveBeenCalledTimes(1);
+    expect(onPollVote).toHaveBeenCalledWith({
+      pollMessageId: 'POLL_ID',
+      chatId: 'g1@g.us',
+      voterId: '628999@c.us',
+      fromMe: false,
+      question: 'Best day?',
+      selectedOptions: ['Friday'],
+      timestamp: 1700000030,
+    });
+    // Decryption ran against the stored poll's secret and the RAW voter jid.
+    expect(baileys.decryptPollVote).toHaveBeenCalledWith(
+      expect.objectContaining({ encPayload: expect.anything() }),
+      expect.objectContaining({
+        pollEncKey: storedPoll.message.messageContextInfo.messageSecret,
+        pollMsgId: 'POLL_ID',
+        voterJid: '628999@s.whatsapp.net',
+      }),
+    );
+  });
+
+  it('pollUpdateMessage for a poll NOT in the store: drops silently (no onPollVote, no onMessage)', async () => {
+    // eslint-disable-next-line @typescript-eslint/no-unnecessary-type-assertion
+    const baileys = jest.requireMock('@whiskeysockets/baileys') as { getContentType: jest.Mock };
+    baileys.getContentType.mockReturnValue('pollUpdateMessage');
+    fakeStore.getMessage.mockResolvedValue(undefined);
+
+    const onMessage = jest.fn();
+    const onPollVote = jest.fn();
+    const adapter = newAdapter();
+    await adapter.initialize({ onMessage, onPollVote });
+    fakeSock.fire('messages.upsert', {
+      type: 'notify',
+      messages: [
+        {
+          key: { remoteJid: 'g1@g.us', fromMe: false, id: 'VOTE2', participant: '628999@s.whatsapp.net' },
+          message: {
+            pollUpdateMessage: {
+              pollCreationMessageKey: { remoteJid: 'g1@g.us', fromMe: true, id: 'GONE_POLL' },
+              vote: { encPayload: Buffer.from('enc'), encIv: Buffer.from('iv') },
+            },
+          },
+          messageTimestamp: 1700000031,
+        },
+      ],
+    });
+    await new Promise(r => setImmediate(r));
+
+    expect(onPollVote).not.toHaveBeenCalled();
+    expect(onMessage).not.toHaveBeenCalled();
   });
 
   it('REVOKE protocolMessage: fires onMessageRevoked and NOT onMessage', async () => {
