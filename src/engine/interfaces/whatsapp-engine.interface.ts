@@ -37,6 +37,8 @@ export interface MediaInput {
   mentions?: string[];
   /** When true, send as a WhatsApp voice note (PTT). audio-only; ignored by other media types. */
   ptt?: boolean;
+  /** When set, the media is sent quoting (replying to) this message id. Best-effort per engine. */
+  quotedMessageId?: string;
 }
 
 /**
@@ -114,6 +116,18 @@ export interface IncomingMessage {
   quotedMessage?: {
     id: string;
     body: string;
+    /**
+     * Media of the QUOTED message, best-effort (e.g. replying to a photo). Downloaded from the
+     * reply's embedded quoted content under the same inbound size cap as top-level media; absent
+     * when the quoted message carries no media or the download failed/was skipped.
+     */
+    media?: {
+      mimetype: string;
+      filename?: string;
+      data?: string; // base64
+      omitted?: boolean;
+      sizeBytes?: number;
+    };
   };
   location?: {
     latitude: number;
@@ -386,6 +400,8 @@ export interface ReactionEvent {
   chatId: string;
   reaction: string;
   senderId: string;
+  /** True when the reaction was placed by this account itself (echo of an own/API reaction). */
+  fromMe?: boolean;
 }
 
 export interface EngineEventCallbacks {
@@ -454,7 +470,7 @@ export interface IWhatsAppEngine {
   sendPollMessage(chatId: string, poll: PollInput): Promise<MessageResult>;
 
   // Reply & Forward
-  replyToMessage(chatId: string, quotedMsgId: string, text: string): Promise<MessageResult>;
+  replyToMessage(chatId: string, quotedMsgId: string, text: string, mentions?: string[]): Promise<MessageResult>;
   forwardMessage(fromChatId: string, toChatId: string, messageId: string): Promise<MessageResult>;
 
   // Reactions (Phase 3)

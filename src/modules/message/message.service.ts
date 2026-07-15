@@ -432,7 +432,7 @@ export class MessageService {
 
   async reply(
     sessionId: string,
-    dto: { chatId: string; quotedMessageId: string; text: string },
+    dto: { chatId: string; quotedMessageId: string; text: string; mentions?: string[] },
   ): Promise<MessageResponseDto> {
     const finalDto = await this.applySendingGate(sessionId, 'reply', dto);
     const engine = this.getEngine(sessionId);
@@ -460,7 +460,7 @@ export class MessageService {
 
     let result: MessageResult;
     try {
-      result = await engine.replyToMessage(finalDto.chatId, finalDto.quotedMessageId, finalDto.text);
+      result = await engine.replyToMessage(finalDto.chatId, finalDto.quotedMessageId, finalDto.text, finalDto.mentions);
     } catch (error) {
       return this.failSend(sessionId, 'reply', message, finalDto, error);
     }
@@ -700,6 +700,7 @@ export class MessageService {
       filename: dto.filename,
       caption: dto.caption,
       mentions: dto.mentions,
+      quotedMessageId: dto.quotedMessageId,
     };
   }
 }

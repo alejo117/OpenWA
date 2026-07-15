@@ -557,47 +557,63 @@ export class BaileysAdapter implements IWhatsAppEngine {
   async sendImageMessage(chatId: string, media: MediaInput): Promise<MessageResult> {
     this.ensureReady();
     const { data, mimetype } = await this.resolveMediaBuffer(media);
-    return this.sendContent(chatId, {
-      image: data,
-      caption: media.caption,
-      mimetype,
-      ...this.withMentions(media.mentions),
-    });
+    return this.sendContent(
+      chatId,
+      {
+        image: data,
+        caption: media.caption,
+        mimetype,
+        ...this.withMentions(media.mentions),
+      },
+      await this.quotedOptions(media.quotedMessageId),
+    );
   }
 
   async sendVideoMessage(chatId: string, media: MediaInput): Promise<MessageResult> {
     this.ensureReady();
     const { data, mimetype } = await this.resolveMediaBuffer(media);
-    return this.sendContent(chatId, {
-      video: data,
-      caption: media.caption,
-      mimetype,
-      ...this.withMentions(media.mentions),
-    });
+    return this.sendContent(
+      chatId,
+      {
+        video: data,
+        caption: media.caption,
+        mimetype,
+        ...this.withMentions(media.mentions),
+      },
+      await this.quotedOptions(media.quotedMessageId),
+    );
   }
 
   async sendAudioMessage(chatId: string, media: MediaInput): Promise<MessageResult> {
     this.ensureReady();
     const { data, mimetype } = await this.resolveMediaBuffer(media);
-    return this.sendContent(chatId, { audio: data, mimetype, ptt: media.ptt ?? false });
+    return this.sendContent(
+      chatId,
+      { audio: data, mimetype, ptt: media.ptt ?? false },
+      await this.quotedOptions(media.quotedMessageId),
+    );
   }
 
   async sendDocumentMessage(chatId: string, media: MediaInput): Promise<MessageResult> {
     this.ensureReady();
     const { data, mimetype } = await this.resolveMediaBuffer(media);
-    return this.sendContent(chatId, {
-      document: data,
-      mimetype,
-      fileName: media.filename ?? 'file',
-      caption: media.caption,
-      ...this.withMentions(media.mentions),
-    });
+    return this.sendContent(
+      chatId,
+      {
+        document: data,
+        mimetype,
+        fileName: media.filename ?? 'file',
+        caption: media.caption,
+        ...this.withMentions(media.mentions),
+      },
+      await this.quotedOptions(media.quotedMessageId),
+    );
   }
 
   async sendStickerMessage(chatId: string, media: MediaInput): Promise<MessageResult> {
     this.ensureReady();
     const { data } = await this.resolveMediaBuffer(media);
-    return this.sendContent(chatId, { sticker: data });
+    return this.sendContent(chatId, { sticker: data }, await this.quotedOptions(media.quotedMessageId));
   }
 
   async sendLocationMessage(chatId: string, location: LocationInput): Promise<MessageResult> {
@@ -632,10 +648,10 @@ export class BaileysAdapter implements IWhatsAppEngine {
     });
   }
 
-  async replyToMessage(chatId: string, quotedMsgId: string, text: string): Promise<MessageResult> {
+  async replyToMessage(chatId: string, quotedMsgId: string, text: string, mentions?: string[]): Promise<MessageResult> {
     this.ensureReady();
     const quoted = await this.requireStored(quotedMsgId);
-    return this.sendContent(chatId, { text }, { quoted });
+    return this.sendContent(chatId, { text, ...this.withMentions(mentions) }, { quoted });
   }
 
   async forwardMessage(fromChatId: string, toChatId: string, messageId: string): Promise<MessageResult> {
@@ -1113,6 +1129,7 @@ export class BaileysAdapter implements IWhatsAppEngine {
           chatId: this.sessionStore.toNeutralJid(remoteJid),
           reaction: rm?.text ?? '',
           senderId: this.sessionStore.toNeutralJid(msg.key.participant ?? remoteJid),
+          fromMe: msg.key.fromMe === true,
         };
         this.callbacks.onMessageReaction?.(event);
         return;
@@ -1327,6 +1344,7 @@ export class BaileysAdapter implements IWhatsAppEngine {
         | {
             contextInfo?: {
               stanzaId?: string | null;
+              participant?: string | null;
               quotedMessage?: Record<string, unknown> | null;
               expiration?: number | null;
               mentionedJid?: string[] | null;
@@ -1350,6 +1368,65 @@ export class BaileysAdapter implements IWhatsAppEngine {
         qm.documentMessage?.caption ??
         '';
       quotedMessage = { id: contextInfo.stanzaId, body: qBody };
+
+      // Best-effort media of the QUOTED message (e.g. a reply to a photo): the reply embeds the
+      // quoted content (incl. mediaKey/directPath), so it is downloadable without a store lookup.
+      // Same skip/size-cap discipline as top-level media; any failure just leaves quoted media absent.
+      if (!opts?.skipMediaDownload && isMediaDownloadEnabled()) {
+        const qContent = contextInfo.quotedMessage as Record<string, unknown>;
+        const qNormalized = (b.normalizeMessageContent(qContent as never) ?? qContent) as {
+          imageMessage?: { mimetype?: string | null; fileLength?: unknown } | null;
+          videoMessage?: { mimetype?: string | null; fileLength?: unknown } | null;
+          audioMessage?: { mimetype?: string | null; fileLength?: unknown } | null;
+          documentMessage?: { mimetype?: string | null; fileLength?: unknown; fileName?: string | null } | null;
+          stickerMessage?: { mimetype?: string | null; fileLength?: unknown } | null;
+        };
+        const qSub =
+          qNormalized.imageMessage ??
+          qNormalized.videoMessage ??
+          qNormalized.audioMessage ??
+          qNormalized.documentMessage ??
+          qNormalized.stickerMessage;
+        if (qSub) {
+          const qMimetype = qSub.mimetype ?? '';
+          const qFilename = qNormalized.documentMessage?.fileName ?? undefined;
+          const maxBytes = inboundMediaMaxBytes();
+          const declared = coerceDeclaredSize(qSub.fileLength);
+          if (declared > maxBytes) {
+            quotedMessage.media = { mimetype: qMimetype, filename: qFilename, omitted: true, sizeBytes: declared };
+          } else {
+            try {
+              // Pseudo-WAMessage over the embedded quoted content so downloadMediaMessage can
+              // decrypt it by mediaKey/directPath. fromMe=false: the quote's author is the peer.
+              const pseudo = {
+                key: {
+                  remoteJid: msg.key.remoteJid,
+                  fromMe: false,
+                  id: contextInfo.stanzaId,
+                  participant: contextInfo.participant ?? undefined,
+                },
+                message: qContent,
+              } as WAMessage;
+              const qBuf = await this.downloadInboundMediaCapped(pseudo, maxBytes);
+              if (qBuf === null) {
+                quotedMessage.media = { mimetype: qMimetype, filename: qFilename, omitted: true, sizeBytes: maxBytes };
+              } else {
+                quotedMessage.media = capInboundMedia({
+                  mimetype: qMimetype,
+                  filename: qFilename,
+                  sizeBytes: qBuf.byteLength,
+                  toBase64: () => qBuf.toString('base64'),
+                });
+              }
+            } catch (err) {
+              this.logger.debug('Failed to download quoted media; emitting quote without media', {
+                error: err instanceof Error ? err.message : String(err),
+                msgId: msg.key.id,
+              });
+            }
+          }
+        }
+      }
     }
 
     return buildIncomingMessageFromBaileys(
@@ -1608,6 +1685,21 @@ export class BaileysAdapter implements IWhatsAppEngine {
       throw new MessageNotFoundError(messageId);
     }
     return found;
+  }
+
+  /**
+   * Best-effort `{ quoted }` send options for a media send. Unlike replyToMessage (404 contract),
+   * a media send with an expired/unknown quoted id degrades to a plain send instead of failing —
+   * the media itself is the payload; the quote is decoration.
+   */
+  private async quotedOptions(quotedMessageId?: string): Promise<MiscMessageGenerationOptions | undefined> {
+    if (!quotedMessageId) return undefined;
+    try {
+      return { quoted: await this.requireStored(quotedMessageId) };
+    } catch {
+      this.logger.debug(`Quoted message not stored; sending media without quote`, { quotedMessageId });
+      return undefined;
+    }
   }
 
   /**

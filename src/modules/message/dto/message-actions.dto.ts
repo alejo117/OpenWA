@@ -113,6 +113,19 @@ export class ReplyMessageDto {
   @IsNotEmpty()
   @MaxLength(4096)
   text: string;
+
+  @ApiPropertyOptional({
+    description:
+      'WIDs to @mention (e.g. ["62811@c.us"]). The text must also contain the @<number> token.',
+    example: ['628123456789@c.us'],
+    type: [String],
+  })
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(1024)
+  @IsString({ each: true })
+  @MaxLength(64, { each: true })
+  mentions?: string[];
 }
 
 export class ForwardMessageDto {

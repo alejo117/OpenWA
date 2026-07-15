@@ -102,6 +102,14 @@ export class SendMediaMessageDto {
   @IsString({ each: true })
   @MaxLength(64, { each: true })
   mentions?: string[];
+
+  @ApiPropertyOptional({
+    description: 'Message id to quote (reply to) when sending this media. Best-effort per engine.',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(255)
+  quotedMessageId?: string;
 }
 
 export class SendAudioMessageDto extends SendMediaMessageDto {

@@ -786,7 +786,7 @@ describe('MessageService', () => {
         text: 'This is a reply',
       });
 
-      expect(mockEngine.replyToMessage).toHaveBeenCalledWith('test@c.us', 'wa-quoted-1', 'This is a reply');
+      expect(mockEngine.replyToMessage).toHaveBeenCalledWith('test@c.us', 'wa-quoted-1', 'This is a reply', undefined);
     });
   });
 

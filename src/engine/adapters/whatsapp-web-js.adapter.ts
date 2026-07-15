@@ -633,6 +633,7 @@ export class WhatsAppWebJsAdapter extends EventEmitter implements IWhatsAppEngin
           chatId: reaction.id.remote,
           reaction: reaction.reaction,
           senderId: reaction.senderId,
+          fromMe: reaction.id.fromMe === true,
         };
         this.callbacks.onMessageReaction?.(event);
       } catch (error) {
@@ -1038,6 +1039,7 @@ export class WhatsAppWebJsAdapter extends EventEmitter implements IWhatsAppEngin
       this.client!.sendMessage(to, messageMedia, {
         caption: media.caption,
         ...(media.mentions?.length ? { mentions: media.mentions } : {}),
+        ...(media.quotedMessageId ? { quotedMessageId: media.quotedMessageId } : {}),
         // sendAudioAsVoice only for audio; {...undefined} contributes no keys.
         ...extraOptions,
       }),
@@ -1191,6 +1193,7 @@ export class WhatsAppWebJsAdapter extends EventEmitter implements IWhatsAppEngin
     const msg = await this.sendResolved(chatId, to =>
       this.client!.sendMessage(to, messageMedia, {
         sendMediaAsSticker: true,
+        ...(media.quotedMessageId ? { quotedMessageId: media.quotedMessageId } : {}),
       }),
     );
     return {
@@ -1221,7 +1224,7 @@ export class WhatsAppWebJsAdapter extends EventEmitter implements IWhatsAppEngin
     };
   }
 
-  async replyToMessage(chatId: string, quotedMsgId: string, text: string): Promise<MessageResult> {
+  async replyToMessage(chatId: string, quotedMsgId: string, text: string, mentions?: string[]): Promise<MessageResult> {
     this.ensureReady();
     // Find the message to quote
     const chat = await this.client!.getChatById(chatId);
@@ -1234,8 +1237,10 @@ export class WhatsAppWebJsAdapter extends EventEmitter implements IWhatsAppEngin
 
     // Reply's send leg hits the same `No LID for user` path as a normal send for a migrated contact,
     // so route it through sendResolved (resolve @c.us->@lid, cache, self-heal). reply(content, chatId)
-    // accepts an explicit target (#583 R1).
-    const msg = await this.sendResolved(chatId, to => quotedMsg.reply(text, to));
+    // accepts an explicit target (#583 R1). Neutral WIDs pass through as mentions like sendTextMessage.
+    const msg = await this.sendResolved(chatId, to =>
+      mentions?.length ? quotedMsg.reply(text, to, { mentions }) : quotedMsg.reply(text, to),
+    );
     return {
       id: msg.id._serialized,
       timestamp: msg.timestamp,
