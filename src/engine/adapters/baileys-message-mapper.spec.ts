@@ -2,6 +2,7 @@ import {
   BaileysIncomingFields,
   buildIncomingMessageFromBaileys,
   extractBaileysBody,
+  getBaileysContentKey,
   mapBaileysMessageType,
   mapBaileysStatus,
 } from './baileys-message-mapper';
@@ -113,6 +114,37 @@ describe('extractBaileysBody (inbound text/caption + interactive shapes)', () =>
     expect(extractBaileysBody({})).toBe('');
     expect(extractBaileysBody({ interactiveMessage: {} })).toBe('');
     expect(extractBaileysBody({ templateMessage: {} })).toBe('');
+  });
+
+  it('flattens a native poll into question + option lines (all pollCreationMessage versions)', () => {
+    const poll = { name: 'Best day?', options: [{ optionName: 'Friday' }, { optionName: 'Saturday' }] };
+    const expected = 'Best day?\n- Friday\n- Saturday';
+    expect(extractBaileysBody({ pollCreationMessage: poll })).toBe(expected);
+    expect(extractBaileysBody({ pollCreationMessageV2: poll })).toBe(expected);
+    expect(extractBaileysBody({ pollCreationMessageV3: poll })).toBe(expected);
+  });
+
+  it('poll body degrades gracefully: question-only, and empty poll yields empty string', () => {
+    expect(extractBaileysBody({ pollCreationMessageV3: { name: 'Solo question' } })).toBe('Solo question');
+    expect(extractBaileysBody({ pollCreationMessageV3: { options: [{ optionName: 'A' }] } })).toBe('- A');
+    expect(extractBaileysBody({ pollCreationMessageV3: {} })).toBe('');
+  });
+});
+
+describe('getBaileysContentKey (embedded/quoted content -> content key)', () => {
+  it.each([
+    [{ conversation: 'hi' }, 'conversation'],
+    [{ imageMessage: {} }, 'imageMessage'],
+    [{ pollCreationMessageV3: { name: 'q' } }, 'pollCreationMessageV3'],
+  ])('resolves %j to %s', (content, key) => {
+    expect(getBaileysContentKey(content as Record<string, unknown>)).toBe(key);
+  });
+
+  it('skips the senderKeyDistributionMessage/messageContextInfo envelope keys', () => {
+    expect(
+      getBaileysContentKey({ senderKeyDistributionMessage: {}, messageContextInfo: {}, conversation: 'hi' }),
+    ).toBe('conversation');
+    expect(getBaileysContentKey({ messageContextInfo: {} })).toBeUndefined();
   });
 });
 

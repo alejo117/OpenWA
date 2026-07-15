@@ -117,6 +117,12 @@ export interface IncomingMessage {
     id: string;
     body: string;
     /**
+     * Neutral type of the QUOTED message (e.g. `image`, `sticker`, `poll`), resolved from the
+     * reply's embedded quoted content. Lets consumers react to WHAT was replied to — e.g. a poll
+     * quote carries the question/options in `body` and `type: 'poll'`. Absent when unresolvable.
+     */
+    type?: MessageType;
+    /**
      * Media of the QUOTED message, best-effort (e.g. replying to a photo). Downloaded from the
      * reply's embedded quoted content under the same inbound size cap as top-level media; absent
      * when the quoted message carries no media or the download failed/was skipped.

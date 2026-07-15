@@ -1400,10 +1400,54 @@ describe('BaileysAdapter inbound fan-out', () => {
     // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
     const msg = onMessage.mock.calls[0][0] as {
       body: string;
-      quotedMessage: { id: string; body: string };
+      quotedMessage: { id: string; body: string; type: string };
     };
     expect(msg.body).toBe('reply text');
-    expect(msg.quotedMessage).toEqual({ id: 'QUOTED_ID', body: 'original message' });
+    expect(msg.quotedMessage).toEqual({ id: 'QUOTED_ID', body: 'original message', type: 'text' });
+  });
+
+  it('inbound reply quoting a POLL: quotedMessage carries the question/options and type poll', async () => {
+    // eslint-disable-next-line @typescript-eslint/no-unnecessary-type-assertion
+    const baileys = jest.requireMock('@whiskeysockets/baileys') as { getContentType: jest.Mock };
+    baileys.getContentType.mockReturnValue('extendedTextMessage');
+
+    const onMessage = jest.fn();
+    const adapter = newAdapter();
+    await adapter.initialize({ onMessage });
+    fakeSock.fire('messages.upsert', {
+      type: 'notify',
+      messages: [
+        {
+          key: { remoteJid: '628111@s.whatsapp.net', fromMe: false, id: 'REPLY2' },
+          message: {
+            extendedTextMessage: {
+              text: 'can you see the poll?',
+              contextInfo: {
+                stanzaId: 'POLL_ID',
+                quotedMessage: {
+                  pollCreationMessageV3: {
+                    name: 'Best day?',
+                    options: [{ optionName: 'Friday' }, { optionName: 'Saturday' }],
+                  },
+                },
+              },
+            },
+          },
+          messageTimestamp: 1700000023,
+        },
+      ],
+    });
+    await new Promise(r => setImmediate(r));
+    expect(onMessage).toHaveBeenCalledTimes(1);
+    // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
+    const msg = onMessage.mock.calls[0][0] as {
+      quotedMessage: { id: string; body: string; type: string };
+    };
+    expect(msg.quotedMessage).toEqual({
+      id: 'POLL_ID',
+      body: 'Best day?\n- Friday\n- Saturday',
+      type: 'poll',
+    });
   });
 
   it('REVOKE protocolMessage: fires onMessageRevoked and NOT onMessage', async () => {

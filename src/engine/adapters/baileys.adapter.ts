@@ -3,7 +3,14 @@ import * as path from 'path';
 import * as qrcode from 'qrcode';
 import type * as BaileysLib from '@whiskeysockets/baileys';
 import type { AnyMessageContent, MiscMessageGenerationOptions, WAMessage, WASocket } from '@whiskeysockets/baileys';
-import { buildIncomingMessageFromBaileys, extractBaileysBody, mapBaileysStatus } from './baileys-message-mapper';
+import {
+  buildIncomingMessageFromBaileys,
+  extractBaileysBody,
+  getBaileysContentKey,
+  mapBaileysMessageType,
+  mapBaileysStatus,
+  type BaileysBodyContent,
+} from './baileys-message-mapper';
 import { mapBaileysGroup, mapBaileysGroupInfo } from './baileys-group-mapper';
 import type { ILogger } from '@whiskeysockets/baileys/lib/Utils/logger.js';
 import {
@@ -1353,28 +1360,25 @@ export class BaileysAdapter implements IWhatsAppEngine {
         | undefined
     )?.contextInfo;
     if (contextInfo?.quotedMessage && contextInfo.stanzaId) {
-      const qm = contextInfo.quotedMessage as {
-        conversation?: string | null;
-        extendedTextMessage?: { text?: string | null } | null;
-        imageMessage?: { caption?: string | null } | null;
-        videoMessage?: { caption?: string | null } | null;
-        documentMessage?: { caption?: string | null } | null;
+      // The reply embeds the quoted content; normalize it (ephemeral/viewOnce wrappers) before
+      // reading body/type/media off it. Body extraction shares extractBaileysBody with top-level
+      // messages, so quoted polls/interactive shapes flatten the same way (question + options).
+      const qContent = contextInfo.quotedMessage as Record<string, unknown>;
+      const qNormalizedContent = (b.normalizeMessageContent(qContent as never) ?? qContent) as Record<string, unknown>;
+      const qBody = extractBaileysBody(qNormalizedContent as BaileysBodyContent);
+      const qIsPtt =
+        (qNormalizedContent as { audioMessage?: { ptt?: boolean | null } | null }).audioMessage?.ptt === true;
+      quotedMessage = {
+        id: contextInfo.stanzaId,
+        body: qBody,
+        type: mapBaileysMessageType(getBaileysContentKey(qNormalizedContent), qIsPtt),
       };
-      const qBody =
-        qm.conversation ??
-        qm.extendedTextMessage?.text ??
-        qm.imageMessage?.caption ??
-        qm.videoMessage?.caption ??
-        qm.documentMessage?.caption ??
-        '';
-      quotedMessage = { id: contextInfo.stanzaId, body: qBody };
 
       // Best-effort media of the QUOTED message (e.g. a reply to a photo): the reply embeds the
       // quoted content (incl. mediaKey/directPath), so it is downloadable without a store lookup.
       // Same skip/size-cap discipline as top-level media; any failure just leaves quoted media absent.
       if (!opts?.skipMediaDownload && isMediaDownloadEnabled()) {
-        const qContent = contextInfo.quotedMessage as Record<string, unknown>;
-        const qNormalized = (b.normalizeMessageContent(qContent as never) ?? qContent) as {
+        const qNormalized = qNormalizedContent as {
           imageMessage?: { mimetype?: string | null; fileLength?: unknown } | null;
           videoMessage?: { mimetype?: string | null; fileLength?: unknown } | null;
           audioMessage?: { mimetype?: string | null; fileLength?: unknown } | null;

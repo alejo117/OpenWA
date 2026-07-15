@@ -75,6 +75,29 @@ export interface BaileysBodyContent {
     hydratedFourRowTemplate?: { hydratedContentText?: string | null } | null;
   } | null;
   interactiveResponseMessage?: { body?: { text?: string | null } | null } | null;
+  pollCreationMessage?: BaileysPollContent | null;
+  pollCreationMessageV2?: BaileysPollContent | null;
+  pollCreationMessageV3?: BaileysPollContent | null;
+}
+
+/** The poll-creation subset the body formatter reads (`pollCreationMessage`/V2/V3 share it). */
+export interface BaileysPollContent {
+  name?: string | null;
+  options?: ({ optionName?: string | null } | null)[] | null;
+}
+
+/**
+ * Flatten a native poll into display text: the question, then one `- option` line per option.
+ * Polls otherwise surface with an empty body (type `poll` alone), which leaves webhook consumers
+ * unable to show WHAT is being voted on — both for top-level polls and when a reply quotes one.
+ */
+export function formatBaileysPollBody(poll: BaileysPollContent): string {
+  const name = (poll.name ?? '').trim();
+  const options = (poll.options ?? [])
+    .map(o => (o?.optionName ?? '').trim())
+    .filter(o => o.length > 0);
+  if (options.length === 0) return name;
+  return [name, ...options.map(o => `- ${o}`)].filter(line => line.length > 0).join('\n');
 }
 
 /**
@@ -85,6 +108,7 @@ export interface BaileysBodyContent {
  * content (ephemeral/viewOnce/documentWithCaption wrappers already unwrapped), as the adapter does.
  */
 export function extractBaileysBody(content: BaileysBodyContent): string {
+  const poll = content.pollCreationMessage ?? content.pollCreationMessageV2 ?? content.pollCreationMessageV3;
   return (
     content.conversation ??
     content.extendedTextMessage?.text ??
@@ -96,7 +120,22 @@ export function extractBaileysBody(content: BaileysBodyContent): string {
     content.templateMessage?.hydratedTemplate?.hydratedContentText ??
     content.templateMessage?.hydratedFourRowTemplate?.hydratedContentText ??
     content.interactiveResponseMessage?.body?.text ??
-    ''
+    (poll ? formatBaileysPollBody(poll) : '')
+  );
+}
+
+/**
+ * Resolve the content key of an embedded message (a `contextInfo.quotedMessage`) without going
+ * through the library's `getContentType`: same rule — the first key that is `conversation` or ends
+ * in `Message`, skipping the `senderKeyDistributionMessage`/`messageContextInfo` envelope keys.
+ * Kept local so quoted-type resolution is pure and unit-testable on plain objects.
+ */
+export function getBaileysContentKey(content: Record<string, unknown>): string | undefined {
+  return Object.keys(content).find(
+    k =>
+      (k === 'conversation' || k.endsWith('Message') || k.includes('V2') || k.includes('V3')) &&
+      k !== 'senderKeyDistributionMessage' &&
+      k !== 'messageContextInfo',
   );
 }
 
